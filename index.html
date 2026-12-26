@@ -987,8 +987,10 @@
       for (var k = 0; k < 24; k++) state += chars[Math.floor(Math.random() * chars.length)];
     }
     var redirectUri = window.location.origin + window.location.pathname;
+    var sandboxDemo = new URLSearchParams(window.location.search).get("sandbox") === "1";
+    var clientKey = sandboxDemo ? "sbawi9akg1xheztm59" : "awk3vgy163tr55cc";
     var url = "https://www.tiktok.com/v2/auth/authorize/" +
-      "?client_key=" + encodeURIComponent("awk3vgy163tr55cc") +
+      "?client_key=" + encodeURIComponent(clientKey) +
       "&scope=" + encodeURIComponent("user.info.basic,video.upload,video.publish") +
       "&response_type=code" +
       "&redirect_uri=" + encodeURIComponent(redirectUri) +
