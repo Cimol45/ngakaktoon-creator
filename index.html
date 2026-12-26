@@ -1035,7 +1035,7 @@
     }
     var redirectUri = window.location.origin + window.location.pathname;
     var sandboxDemo = new URLSearchParams(window.location.search).get("sandbox") === "1";
-    var clientKey = sandboxDemo ? "sbawi9akg1xheztm59" : "awk3vgy163tr55cc";
+    var clientKey = "sbawi9akg1xheztm59"; // sandbox sampai produksi disetujui TikTok
     var url = "https://www.tiktok.com/v2/auth/authorize/" +
       "?client_key=" + encodeURIComponent(clientKey) +
       "&scope=" + encodeURIComponent("user.info.basic,video.upload,video.publish") +
