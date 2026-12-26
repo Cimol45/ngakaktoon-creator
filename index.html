@@ -1050,7 +1050,7 @@
      "https://ngakaktoon-creator-api.namaakun.workers.dev"
      Untuk demo cepat bisa juga lewat parameter ?backend=https://...workers.dev
      Client Secret TIDAK pernah ada di halaman ini; secret hanya di Worker. */
-  var BACKEND_URL = "";
+  var BACKEND_URL = "https://ngakaktoon-creator-api.jaitulkiok.workers.dev";
   var backendParam = new URLSearchParams(window.location.search).get("backend");
   if (backendParam && /^https:\/\/[a-z0-9.-]+(\.[a-z]{2,})(\/.*)?$/i.test(backendParam)) {
     BACKEND_URL = backendParam.replace(/\/+$/, "");
