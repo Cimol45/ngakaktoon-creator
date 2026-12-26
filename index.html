@@ -578,6 +578,53 @@
     </div>
   </section>
 
+  <!-- ================= LIVE POSTING (nyata, lewat backend) ================= -->
+  <section class="block" id="live-posting">
+    <div class="sec-head">
+      <span class="kicker">Live posting</span>
+      <h2>Connected account &amp; real upload</h2>
+      <p>After you approve on TikTok, this panel shows your real profile and lets you send a
+      video as a draft (<span class="scope-tag">video.upload</span>) or publish it directly
+      (<span class="scope-tag">video.publish</span>) through the official Content Posting API.
+      Nothing is sent until you press a button.</p>
+    </div>
+    <div class="panel" id="livePanel">
+      <div id="liveProfile" hidden>
+        <img id="liveAvatar" alt="TikTok avatar" width="56" height="56"
+             style="border-radius:50%;vertical-align:middle">
+        <b id="liveName" style="margin-left:10px"></b>
+        <span class="connected-pill" style="margin-left:10px">TikTok connected</span>
+      </div>
+      <p id="liveStatus">Belum terhubung. Tekan <b>Connect TikTok account</b>, beri izin di halaman
+      resmi TikTok, lalu kamu kembali ke panel ini.</p>
+      <div id="liveForm" hidden>
+        <p><label>File video (MP4/MOV)<br>
+          <input type="file" id="liveFile" accept="video/mp4,video/quicktime,video/*"></label></p>
+        <p><label>Caption / judul<br>
+          <textarea id="liveCaption" rows="3" maxlength="2200" style="width:100%"
+            placeholder="Budi ngantuk berat, sekali suap bakso langsung melek 😭🔥 Kalian tim level berapa? #kartunngakak"></textarea></label></p>
+        <p><label>Privasi (posting langsung)<br>
+          <select id="livePrivacy">
+            <option value="SELF_ONLY">Hanya saya (wajib di sandbox sebelum audit)</option>
+            <option value="MUTUAL_FOLLOW_FRIENDS">Teman saling follow</option>
+            <option value="PUBLIC_TO_EVERYONE">Semua orang</option>
+          </select></label></p>
+        <p>
+          <label><input type="checkbox" id="liveAi" checked> Label konten AI</label><br>
+          <label><input type="checkbox" id="liveNoComment"> Matikan komentar</label><br>
+          <label><input type="checkbox" id="liveNoDuet"> Matikan Duet</label><br>
+          <label><input type="checkbox" id="liveNoStitch"> Matikan Stitch</label>
+        </p>
+        <p>
+          <button class="btn btn-yellow" type="button" id="liveDraftBtn">Kirim sebagai Draf</button>
+          <button class="btn btn-pink" type="button" id="liveDirectBtn">Posting Langsung</button>
+        </p>
+        <progress id="liveProgress" max="100" value="0" hidden style="width:100%"></progress>
+        <p id="liveResult" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </section>
+
   <!-- ================= PERMISSIONS ================= -->
   <section class="block" id="permissions">
     <div class="sec-head">
@@ -998,9 +1045,128 @@
     window.location.assign(url);
   });
 
+  /* ---------- Backend (Cloudflare Worker) ----------
+     Ganti BACKEND_URL dengan alamat Worker kamu, contoh:
+     "https://ngakaktoon-creator-api.namaakun.workers.dev"
+     Untuk demo cepat bisa juga lewat parameter ?backend=https://...workers.dev
+     Client Secret TIDAK pernah ada di halaman ini; secret hanya di Worker. */
+  var BACKEND_URL = "";
+  var backendParam = new URLSearchParams(window.location.search).get("backend");
+  if (backendParam && /^https:\/\/[a-z0-9.-]+(\.[a-z]{2,})(\/.*)?$/i.test(backendParam)) {
+    BACKEND_URL = backendParam.replace(/\/+$/, "");
+  }
+  var accessToken = null; // hanya di memori tab ini, tidak disimpan
+
+  function backend(path, payload) {
+    return fetch(BACKEND_URL + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, error: "Backend menjawab tidak valid." }; });
+    }).then(function (d) {
+      if (!d.ok) throw new Error(d.error || "Backend menolak permintaan.");
+      return d;
+    });
+  }
+
+  var liveStatus = document.getElementById("liveStatus");
+  var liveForm = document.getElementById("liveForm");
+  var liveResult = document.getElementById("liveResult");
+  var liveProgress = document.getElementById("liveProgress");
+
+  function tampilProfil(user) {
+    if (user && (user.display_name || user.avatar_url)) {
+      document.getElementById("liveAvatar").src = user.avatar_url || "";
+      document.getElementById("liveName").textContent = user.display_name || "Akun TikTok";
+      document.getElementById("liveProfile").hidden = false;
+    }
+    liveForm.hidden = false;
+    liveStatus.textContent = "Terhubung. Pilih video, isi caption, lalu kirim sebagai draf atau posting langsung.";
+  }
+
+  function unggahChunk(file, init) {
+    var chunkSize = init.chunk_size, total = init.total_chunk_count, done = 0;
+    liveProgress.hidden = false; liveProgress.value = 0;
+    function kirim(i) {
+      if (i >= total) return Promise.resolve();
+      var start = i * chunkSize;
+      var end = Math.min(file.size, start + chunkSize);
+      return fetch(init.upload_url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": file.type || "video/mp4",
+          "Content-Length": String(end - start),
+          "Content-Range": "bytes " + start + "-" + (end - 1) + "/" + file.size
+        },
+        body: file.slice(start, end)
+      }).then(function (r) {
+        if (!r.ok && r.status !== 201 && r.status !== 206) {
+          throw new Error("Upload chunk " + (i + 1) + " gagal (HTTP " + r.status + ").");
+        }
+        done++; liveProgress.value = Math.round(done / total * 100);
+        return kirim(i + 1);
+      });
+    }
+    return kirim(0);
+  }
+
+  function cekStatus(publishId, sisa) {
+    return backend("/post/status", { access_token: accessToken, publish_id: publishId })
+      .then(function (d) {
+        var s = d.status && d.status.status;
+        liveResult.textContent = "Status TikTok: " + (s || "memproses") + "…";
+        if ((s === "PROCESSING_UPLOAD" || s === "PROCESSING_DOWNLOAD" || !s) && sisa > 0) {
+          return new Promise(function (res) { setTimeout(res, 3000); })
+            .then(function () { return cekStatus(publishId, sisa - 1); });
+        }
+        if (s === "PUBLISH_COMPLETE") {
+          liveResult.textContent = "Selesai! Video berhasil diproses TikTok. Cek profil/kotak masuk TikTok kamu.";
+        } else if (s === "SEND_TO_USER_INBOX") {
+          liveResult.textContent = "Selesai! Draf terkirim ke kotak masuk TikTok — buka aplikasi TikTok untuk edit terakhir lalu posting.";
+        } else if (s === "FAILED") {
+          liveResult.textContent = "TikTok gagal memproses video: " +
+            ((d.status && d.status.fail_reason) || "alasan tidak diberikan") + ".";
+        }
+        return d;
+      });
+  }
+
+  function kirimVideo(mode) {
+    var file = document.getElementById("liveFile").files[0];
+    if (!accessToken) { liveResult.textContent = "Hubungkan akun TikTok dulu."; return; }
+    if (!file) { liveResult.textContent = "Pilih file video dulu."; return; }
+    var draftBtn = document.getElementById("liveDraftBtn");
+    var directBtn = document.getElementById("liveDirectBtn");
+    draftBtn.disabled = directBtn.disabled = true;
+    liveResult.textContent = "Meminta alamat upload ke TikTok…";
+    var payload = { access_token: accessToken, video_size: file.size };
+    var path = "/post/draft/init";
+    if (mode === "direct") {
+      path = "/post/direct/init";
+      payload.title = document.getElementById("liveCaption").value;
+      payload.privacy_level = document.getElementById("livePrivacy").value;
+      payload.disable_comment = document.getElementById("liveNoComment").checked;
+      payload.disable_duet = document.getElementById("liveNoDuet").checked;
+      payload.disable_stitch = document.getElementById("liveNoStitch").checked;
+      payload.is_aigc = document.getElementById("liveAi").checked;
+      payload.video_cover_timestamp_ms = 1000;
+    }
+    backend(path, payload)
+      .then(function (init) {
+        liveResult.textContent = "Mengunggah video ke TikTok…";
+        return unggahChunk(file, init).then(function () { return init; });
+      })
+      .then(function (init) { return cekStatus(init.publish_id, 20); })
+      .catch(function (e) { liveResult.textContent = "Gagal: " + e.message; })
+      .then(function () { draftBtn.disabled = directBtn.disabled = false; });
+  }
+  document.getElementById("liveDraftBtn").addEventListener("click", function () { kirimVideo("draft"); });
+  document.getElementById("liveDirectBtn").addEventListener("click", function () { kirimVideo("direct"); });
+
   /* ---------- OAuth callback handling ----------
-     Reads code/state/error from the URL. The code is never displayed in
-     full, never stored, and never sent anywhere by this page. */
+     Code ditukar lewat backend Worker (secret tidak ada di browser).
+     Bila backend belum terkonfigurasi, tampilkan panduan jujur. */
   var banner = document.getElementById("authBanner");
   var bannerTitle = document.getElementById("authBannerTitle");
   var bannerText = document.getElementById("authBannerText");
@@ -1023,16 +1189,42 @@
     var errorDesc = params.get("error_description");
 
     if (code) {
-      var msg = "TikTok returned an authorization code" +
-        (state ? " with a matching state value" : "") +
-        ". The code is kept hidden on this page — it is not displayed, stored, or sent anywhere from here. " +
-        "Return to the NgakakToon Creator app to finish connecting your account, then prepare your first episode.";
       banner.classList.add("show");
       banner.classList.remove("error");
-      bannerTitle.textContent = "Authorization received";
-      bannerText.textContent = msg;
-      setCallback("ok", "Authorization received", msg);
       cbClear.hidden = false;
+      if (!BACKEND_URL) {
+        var panduan = "Izin TikTok diterima, tetapi backend belum terkonfigurasi, jadi profil " +
+          "dan upload belum bisa jalan. Deploy Cloudflare Worker dari paket backend, atur secret " +
+          "TIKTOK_CLIENT_KEY dan TIKTOK_CLIENT_SECRET di Cloudflare, lalu buka situs ini dengan " +
+          "?sandbox=1&backend=https://alamat-worker-kamu.workers.dev dan hubungkan ulang.";
+        bannerTitle.textContent = "Backend belum terkonfigurasi";
+        bannerText.textContent = panduan;
+        setCallback("err", "Backend belum terkonfigurasi", panduan);
+        liveStatus.textContent = panduan;
+        return;
+      }
+      bannerTitle.textContent = "Menghubungkan ke TikTok…";
+      bannerText.textContent = "Menukar kode otorisasi lewat backend dan mengambil profil asli kamu.";
+      setCallback("", "Menghubungkan…", bannerText.textContent);
+      liveStatus.textContent = "Menghubungkan ke TikTok…";
+      backend("/auth/token", { code: code })
+        .then(function (d) {
+          accessToken = d.access_token;
+          var nama = (d.user && d.user.display_name) || "akun TikTok kamu";
+          bannerTitle.textContent = "Terhubung sebagai " + nama;
+          bannerText.textContent = "Profil asli berhasil diambil dari TikTok (user.info.basic). " +
+            "Gulir ke panel Live posting untuk mengirim draf atau posting langsung.";
+          setCallback("ok", "Terhubung sebagai " + nama, bannerText.textContent);
+          tampilProfil(d.user);
+          document.getElementById("live-posting").scrollIntoView({ behavior: "smooth" });
+        })
+        .catch(function (e) {
+          banner.classList.add("error");
+          bannerTitle.textContent = "Koneksi gagal";
+          bannerText.textContent = e.message + " Coba hubungkan ulang dari tombol Connect.";
+          setCallback("err", "Koneksi gagal", bannerText.textContent);
+          liveStatus.textContent = bannerText.textContent;
+        });
     } else if (error) {
       var emsg = "TikTok reported that the connection was not completed" +
         (errorDesc ? " (" + errorDesc + ")" : "") +
